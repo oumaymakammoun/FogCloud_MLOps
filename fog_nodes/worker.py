@@ -20,7 +20,7 @@ from pydantic import BaseModel
 app = FastAPI(
     title="Fog Worker API",
     description="API de surveillance d'un noeud Fog",
-    version="3.1.0"
+    version="3.2.0"
 )
 
 
@@ -60,6 +60,13 @@ CHECKPOINT_DB = os.getenv("CHECKPOINT_DB", "checkpoints.db")
 # only tasks updated during the last N seconds before the takeover are resumed
 RESUME_MAX_AGE = int(os.getenv("RESUME_MAX_AGE", str(FAILOVER_TIMEOUT + 60)))
 MIRROR_LOCK = threading.Lock()
+
+# What to do when the cloud comes back while the standby still runs tasks:
+#   "drain"     = keep control until those tasks are finished (nothing is lost)
+#   "immediate" = give control back at once (tasks still running on the standby fail)
+FAILBACK_MODE = os.getenv("FAILBACK_MODE", "drain")
+DRAIN_MAX_WAIT = int(os.getenv("DRAIN_MAX_WAIT", "600"))   # seconds, then give back anyway
+DRAIN_SINCE = None
 
 ACTING_AS_CLOUD = False
 CTRL = None                  # the controller module, loaded only when needed
@@ -216,6 +223,8 @@ def controller_status():
         "primary_cloud": PRIMARY_CLOUD_URL,
         "is_standby": IS_STANDBY,
         "acting_as_cloud": ACTING_AS_CLOUD,
+        "draining": DRAIN_SINCE is not None,
+        "failback_mode": FAILBACK_MODE,
     }
 
 
@@ -416,32 +425,66 @@ def become_cloud():
 
 
 def give_back_to_cloud():
-    global ACTING_AS_CLOUD
+    global ACTING_AS_CLOUD, DRAIN_SINCE
     ACTING_AS_CLOUD = False
+    DRAIN_SINCE = None
     announce(PRIMARY_CLOUD_URL)
     print(f"[FAILBACK] cloud is back, control returned to {PRIMARY_CLOUD_URL}")
 
 
+def running_acting_tasks():
+    """Tasks that the acting controller is still running."""
+    if CTRL is None:
+        return []
+    with CTRL.TASKS_LOCK:
+        return [tid for tid, t in CTRL.TASKS.items() if t.get("status") == "running"]
+
+
+def watch_step():
+    """One check of the cloud heartbeat (called every 2 seconds)."""
+    global LAST_ANNOUNCE, DRAIN_SINCE
+    # never take over a cloud that was never seen alive
+    if LAST_CLOUD_HEARTBEAT is None:
+        return
+    silent = time.time() - LAST_CLOUD_HEARTBEAT
+    cloud_alive = silent <= FAILOVER_TIMEOUT
+
+    if not ACTING_AS_CLOUD:
+        if not cloud_alive:
+            print(f"[FAILOVER] no cloud heartbeat for {silent:.0f}s -> taking over")
+            become_cloud()
+        return
+
+    # I am acting as the cloud
+    if not cloud_alive:
+        DRAIN_SINCE = None            # cloud silent again: I simply keep control
+    else:
+        running = running_acting_tasks()
+        if FAILBACK_MODE == "immediate" or not running:
+            print("[FAILBACK] cloud heartbeat is back -> giving control back")
+            give_back_to_cloud()
+            return
+        if DRAIN_SINCE is None:
+            DRAIN_SINCE = time.time()
+            print(f"[FAILBACK] cloud is back, but {len(running)} task(s) still run here "
+                  f"-> I keep control until they finish")
+        elif time.time() - DRAIN_SINCE > DRAIN_MAX_WAIT:
+            print("[FAILBACK] waited too long -> giving control back anyway")
+            give_back_to_cloud()
+            return
+
+    if time.time() - LAST_ANNOUNCE > 10:
+        # repeat the announcement so a fog that restarted still finds me
+        announce(ACTING_CLOUD_URL)
+        LAST_ANNOUNCE = time.time()
+
+
 def watch_cloud():
     """Standby only: listen to the cloud heartbeat all the time."""
-    global LAST_ANNOUNCE
     while True:
         time.sleep(2)
-        # never take over a cloud that was never seen alive
-        if LAST_CLOUD_HEARTBEAT is None:
-            continue
-        silent = time.time() - LAST_CLOUD_HEARTBEAT
         try:
-            if silent > FAILOVER_TIMEOUT and not ACTING_AS_CLOUD:
-                print(f"[FAILOVER] no cloud heartbeat for {silent:.0f}s -> taking over")
-                become_cloud()
-            elif silent <= FAILOVER_TIMEOUT and ACTING_AS_CLOUD:
-                print("[FAILBACK] cloud heartbeat is back -> giving control back")
-                give_back_to_cloud()
-            elif ACTING_AS_CLOUD and time.time() - LAST_ANNOUNCE > 10:
-                # repeat the announcement so a fog that restarted still finds me
-                announce(ACTING_CLOUD_URL)
-                LAST_ANNOUNCE = time.time()
+            watch_step()
         except Exception:
             traceback.print_exc()
 

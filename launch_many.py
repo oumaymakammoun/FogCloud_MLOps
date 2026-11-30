@@ -2,9 +2,12 @@
 
 usage:  python launch_many.py [number_of_tasks] [epochs]
 
-The script talks to the cloud controller. If the cloud goes down while the tasks
-run, it switches to the standby fog (acting as the cloud) and keeps following
-the same tasks.
+The script asks the standby fog who is in charge:
+  - standby acting as cloud (cloud down, or cloud back but standby still finishing
+    its tasks)  -> it talks to the standby
+  - otherwise    -> it talks to the cloud
+If the controller disappears while the tasks run, it looks for the other one and
+keeps following the same tasks.
 """
 import os
 import sys
@@ -13,17 +16,25 @@ import time
 import requests
 
 PRIMARY = os.getenv("CLOUD_URL", "http://localhost:8002")
-STANDBY = os.getenv("STANDBY_URL", "http://localhost:8003/acting-cloud")
+STANDBY_NODE = os.getenv("STANDBY_NODE_URL", "http://localhost:8003")
+STANDBY = f"{STANDBY_NODE}/acting-cloud"
 
 
 def find_controller():
-    """Return (name, url) of the first reachable controller, or (None, None)."""
-    for name, url in (("the cloud", PRIMARY), ("the standby (acting as cloud)", STANDBY)):
-        try:
-            if requests.get(f"{url}/", timeout=2).ok:
-                return name, url
-        except requests.RequestException:
-            pass
+    """Return (name, url) of the controller in charge, or (None, None)."""
+    # 1. is the standby acting as the cloud right now ?
+    try:
+        status = requests.get(f"{STANDBY_NODE}/controller-status", timeout=2).json()
+        if status.get("acting_as_cloud"):
+            return "the standby (acting as cloud)", STANDBY
+    except (requests.RequestException, ValueError):
+        pass
+    # 2. otherwise the real cloud
+    try:
+        if requests.get(f"{PRIMARY}/", timeout=2).ok:
+            return "the cloud", PRIMARY
+    except requests.RequestException:
+        pass
     return None, None
 
 
