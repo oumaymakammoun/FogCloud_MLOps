@@ -15,8 +15,8 @@ import time
 
 import requests
 
-PRIMARY = os.getenv("CLOUD_URL", "http://localhost:8002")
-STANDBY_NODE = os.getenv("STANDBY_NODE_URL", "http://localhost:8003")
+PRIMARY = os.getenv("CLOUD_URL", "http://192.168.43.122:8002")
+STANDBY_NODE = os.getenv("STANDBY_NODE_URL", "http://192.168.43.122:8003")
 STANDBY = f"{STANDBY_NODE}/acting-cloud"
 
 
@@ -78,7 +78,7 @@ while True:
         t = summary.get(tid)
         if t is None:
             missing[tid] += 1
-            status[tid] = "lost" if missing[tid] >= 5 else "unknown"
+            status[tid] = "lost" if missing[tid] >= 30 else "unknown"
             print(f"{tid}  {status[tid]:<10} (this controller does not know the task)")
             continue
         missing[tid] = 0

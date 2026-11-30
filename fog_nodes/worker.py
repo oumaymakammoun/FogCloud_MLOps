@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import platform
+import socket
 import sqlite3
 import sys
 import threading
@@ -30,6 +31,17 @@ def _port_from_argv():
     return os.getenv("NODE_PORT", "8002")
 
 
+def _detect_lan_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
 NODE_PORT = _port_from_argv()
 # Must match the node's key in FOG_NODES on the controller (e.g. dell-8003)
 NODE_ID = os.getenv("NODE_ID", f"{platform.node()}-{NODE_PORT}")
@@ -47,10 +59,13 @@ CLOUD_NODE_URL = PRIMARY_CLOUD_URL
 # ---------------------------------------------------------------------------
 STANDBY_NODE_ID = "dell-8003"          # same value as STANDBY_NODE_ID in the controller
 IS_STANDBY = os.getenv("IS_STANDBY") == "1" or NODE_ID == STANDBY_NODE_ID
-# Address the OTHER fogs must use to reach the standby (use its real IP on a real network)
-STANDBY_PUBLIC_URL = os.getenv("STANDBY_PUBLIC_URL", f"http://127.0.0.1:{NODE_PORT}").rstrip("/")
+# Address the OTHER fogs must use to reach the standby (automatically uses LAN IP)
+STANDBY_PUBLIC_URL = os.getenv(
+    "STANDBY_PUBLIC_URL",
+    f"http://{_detect_lan_ip()}:{NODE_PORT}"
+).rstrip("/")
 ACTING_CLOUD_URL = f"{STANDBY_PUBLIC_URL}/acting-cloud"
-FAILOVER_TIMEOUT = int(os.getenv("FAILOVER_TIMEOUT", "15"))   # seconds without cloud heartbeat
+FAILOVER_TIMEOUT = int(os.getenv("FAILOVER_TIMEOUT", "30"))   # seconds without cloud heartbeat
 CONTROLLER_FILE = Path(os.getenv(
     "CONTROLLER_FILE",
     Path(__file__).resolve().parent.parent / "controller" / "main.py"))
@@ -222,6 +237,7 @@ def controller_status():
         "sending_to": CLOUD_NODE_URL,
         "primary_cloud": PRIMARY_CLOUD_URL,
         "is_standby": IS_STANDBY,
+        "standby_public_url": STANDBY_PUBLIC_URL,
         "acting_as_cloud": ACTING_AS_CLOUD,
         "draining": DRAIN_SINCE is not None,
         "failback_mode": FAILBACK_MODE,
@@ -495,7 +511,7 @@ def startup_event():
     threading.Thread(target=send_resources, daemon=True).start()
     if IS_STANDBY:
         threading.Thread(target=watch_cloud, daemon=True).start()
-        print(f"[STANDBY] {NODE_ID} is the standby: watching the cloud heartbeat")
+        print(f"[STANDBY] {NODE_ID} is the standby ({STANDBY_PUBLIC_URL}): watching the cloud heartbeat")
 
 
 @app.post("/cloud-heartbeat")

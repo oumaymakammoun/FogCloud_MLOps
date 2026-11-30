@@ -41,12 +41,9 @@ app = FastAPI(title="Fog-Cloud Controller")
 # ---------------------------------------------------------------------------
 # Each key must equal the NODE_ID of the fog (fog.py derives it from --port).
 FOG_NODES = {
-    # "dell-8001": "http://127.0.0.1:8001",
-    "dell-8003": "http://127.0.0.1:8003",
-    "dell-8004": "http://127.0.0.1:8004",
-    "dell-8005": "http://127.0.0.1:8005",
-    # "lenovo-8001": "http://192.168.43.94:8001",
-    # "lenovo-8002": "http://192.168.43.221:8002",
+    "dell-8003": "http://192.168.43.122:8003",
+    "kammoun-8001": "http://192.168.43.94:8001",
+    "DESKTOP-JLM11B3-8002": "http://192.168.43.203:8002",
 }
 
 HEARTBEAT_TIMEOUT = 15
